@@ -11,10 +11,12 @@
 	import Info from "phosphor-svelte/lib/Info";
 	import Monitor from "phosphor-svelte/lib/Monitor";
 	import Scroll from "phosphor-svelte/lib/Scroll";
+	import MonitorInputFields from "./MonitorInputFields.svelte";
 	import Popup from "./Popup.svelte";
 
 	import { t } from "$lib/i18n";
 	import { inputPermission, inputPermissionDialog } from "$lib/permissions";
+	import type { MonitorBrightness, MonitorInfo, MonitorInputTarget } from "$lib/monitorControl";
 	import { LANGUAGES, settings } from "$lib/settings";
 	import { PRODUCT_NAME } from "$lib/singletons";
 	import { attempt, errorText, toast } from "$lib/toast";
@@ -39,11 +41,72 @@
 	const sections = [
 		{ id: "general", label: "General", icon: GearSix },
 		{ id: "display", label: "M18 Display", icon: Monitor },
+		{ id: "external", label: "External Monitor", icon: Monitor },
 		{ id: "data", label: "Backup & Import", icon: Archive },
 		{ id: "advanced", label: "Advanced", icon: Code },
 		{ id: "about", label: "About", icon: Info },
 	] as const;
 	let section: (typeof sections)[number]["id"] = "general";
+	let externalMonitors: MonitorInfo[] = [];
+	let externalInput: MonitorInputTarget = { displayId: "", mode: "standard", value: 0 };
+	let externalBrightness = 50;
+	let externalBrightnessKnown = false;
+	let externalBusy = false;
+	let externalError = "";
+	let externalLoadStarted = false;
+	$: if (showPopup && section === "external" && !externalLoadStarted) void loadExternalMonitors();
+
+	async function loadExternalMonitors() {
+		externalLoadStarted = true;
+		externalError = "";
+		try {
+			externalMonitors = await invoke<MonitorInfo[]>("list_monitors");
+			if (externalMonitors.length === 1) externalInput = { ...externalInput, displayId: externalMonitors[0].id };
+		} catch (error) {
+			externalError = errorText(error);
+		}
+	}
+
+	async function readExternalBrightness() {
+		externalBusy = true;
+		externalError = "";
+		try {
+			const reading = await invoke<MonitorBrightness>("get_monitor_brightness", { displayId: externalInput.displayId });
+			externalBrightness = reading.percent;
+			externalBrightnessKnown = true;
+		} catch (error) {
+			externalError = errorText(error);
+		} finally {
+			externalBusy = false;
+		}
+	}
+
+	async function setExternalBrightness() {
+		externalBusy = true;
+		externalError = "";
+		try {
+			await invoke("set_monitor_brightness", { displayId: externalInput.displayId, percent: Number(externalBrightness) });
+			externalBrightnessKnown = false;
+			toast("success", "Monitor command sent", `Hardware brightness requested: ${externalBrightness}%`);
+		} catch (error) {
+			externalError = errorText(error);
+		} finally {
+			externalBusy = false;
+		}
+	}
+
+	async function setExternalInput() {
+		externalBusy = true;
+		externalError = "";
+		try {
+			await invoke("set_monitor_input", { target: externalInput });
+			toast("success", "Monitor command sent", "Check the physical monitor to confirm the input changed.");
+		} catch (error) {
+			externalError = errorText(error);
+		} finally {
+			externalBusy = false;
+		}
+	}
 
 	let importingVsd = false;
 
@@ -281,6 +344,20 @@
 									<button aria-pressed={$settings.rotation === rotation} on:click={() => $settings && ($settings.rotation = rotation)}>{rotation}°</button>
 								{/each}
 							</div>
+						</div>
+					</div>
+				{:else if section === "external"}
+					<div class="settings-list">
+						<div class="setting flex-col items-stretch gap-3">
+							<div><p class="setting-title">External monitor input</p><p class="hint">OpenDeck sends DDC/CI directly. No BetterDisplay or command-line helper is needed. Switching away from the Mac may hide this window; configure an M18 key to switch back first.</p></div>
+							<MonitorInputFields value={externalInput} monitors={externalMonitors} error={externalError} on:change={({ detail }) => (externalInput = detail)} />
+							<button class="btn btn-primary self-start" disabled={externalBusy || externalMonitors.length === 0 || externalInput.value === 0} on:click={setExternalInput}>Switch input</button>
+						</div>
+						<div class="setting flex-col items-stretch gap-3">
+							<div><p class="setting-title">External monitor hardware brightness</p><p class="hint">Separate from the M18's own screen brightness. Absolute values use the common DDC 0–100 scale; read the current value when the monitor is showing the Mac.</p></div>
+							<div class="flex items-center justify-between"><span class="text-xs text-ink-muted">{externalBrightnessKnown ? "Current" : "Requested"}</span><span class="text-xs text-ink-muted tabular-nums">{externalBrightness}%</span></div>
+							<input type="range" min="0" max="100" class="range" bind:value={externalBrightness} on:input={() => (externalBrightnessKnown = false)} aria-label="External monitor brightness" />
+							<div class="flex gap-2"><button class="btn btn-primary" disabled={externalBusy || externalMonitors.length === 0} on:click={setExternalBrightness}>Set brightness</button><button class="btn" disabled={externalBusy || externalMonitors.length === 0} on:click={readExternalBrightness}>Read current</button></div>
 						</div>
 					</div>
 				{:else if section === "data"}

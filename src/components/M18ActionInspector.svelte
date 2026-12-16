@@ -14,12 +14,14 @@
 	import Warning from "phosphor-svelte/lib/Warning";
 	import CommandField from "./CommandField.svelte";
 	import KeyFace from "./KeyFace.svelte";
+	import MonitorInputFields from "./MonitorInputFields.svelte";
 	import ShortcutRecorder from "./ShortcutRecorder.svelte";
 
 	import { COMING_SOON } from "$lib/actionLibrary";
 	import { isDefaultArtwork } from "$lib/appIcons";
 	import { presetLabel } from "$lib/commands";
 	import { actionIndex } from "$lib/catalog";
+	import { convertLegacyMonitorEntries, inputOptions, legacyBetterDisplayInput, restoreLegacyMonitorEntries, type MonitorBrightness, type MonitorInfo, type MonitorInputTarget } from "$lib/monitorControl";
 	import { pageLabel, pageSets } from "$lib/pages";
 	import { resizeImage } from "$lib/rendererHelper";
 	import { describeSequenceText } from "$lib/shortcuts";
@@ -40,6 +42,9 @@
 	let context = "";
 	let settings: any = {};
 	let audioOutputDevices: { id: string; name: string }[] = [];
+	let monitors: MonitorInfo[] = [];
+	let monitorError = "";
+	let currentMonitorBrightness: MonitorBrightness | undefined;
 	let mousePositionError = "";
 	let revealPassword = false;
 
@@ -59,6 +64,8 @@
 	$: isHotkeySwitch = uuid == "opendeck.m18.hotkey-switch" || uuid == "com.hotspot.streamdock.system.hotkeySwitch";
 	$: isSuperHotkeySwitch = uuid == "opendeck.m18.super-hotkey-switch";
 	$: isRunCommand = uuid == "opendeck.m18.run-command";
+	$: isMonitorInput = uuid == "opendeck.m18.monitor-input";
+	$: isMonitorBrightness = uuid == "opendeck.m18.monitor-brightness";
 	$: isPageGoto = uuid == "opendeck.m18.page-goto";
 	$: isVsdHotkey = uuid == "com.hotspot.streamdock.system.hotkey";
 	$: isVsdSuperHotkey = uuid == "com.hotspot.streamdock.system.super.hotkey";
@@ -87,6 +94,14 @@
 		try {
 			audioOutputDevices = await invoke<{ id: string; name: string }[]>("get_audio_output_devices");
 		} catch {}
+	});
+
+	onMount(async () => {
+		try {
+			monitors = await invoke<MonitorInfo[]>("list_monitors");
+		} catch (error) {
+			monitorError = String(error);
+		}
 	});
 
 	onMount(() => {
@@ -221,9 +236,11 @@
 		return key.replace(/([a-z0-9])([A-Z])/g, "$1 $2").replace(/^./, (letter) => letter.toUpperCase());
 	}
 
-	// A switch entry sends a shortcut, or runs a command when it has one.
-	type SwitchEntry = { down: string; up: string; display?: string; command?: string };
+	// A switch entry sends a shortcut, runs a command, or writes native DDC.
+	type SwitchEntry = { down: string; up: string; display?: string; command?: string; monitorInput?: MonitorInputTarget; previousCommand?: string };
 	$: hotkeyList = (Array.isArray(settings.hotkeys) ? settings.hotkeys : []) as SwitchEntry[];
+	$: legacyMonitorCommands = hotkeyList.filter((entry) => entry.command && legacyBetterDisplayInput(entry.command)).length;
+	$: restorableMonitorCommands = hotkeyList.filter((entry) => entry.monitorInput && entry.previousCommand).length;
 	function hotkeys(): SwitchEntry[] {
 		return hotkeyList;
 	}
@@ -234,16 +251,55 @@
 		update({ hotkeys: next });
 	}
 
-	function setEntryRunsCommand(index: number, runsCommand: boolean) {
+	function setEntryMode(index: number, mode: "shortcut" | "command" | "monitor") {
 		const next = hotkeys().map((hotkey) => ({ ...hotkey }));
-		if (runsCommand) next[index] = { ...next[index], command: next[index].command ?? "" };
-		else delete next[index].command;
+		if (mode === "command") {
+			next[index].command ??= next[index].previousCommand ?? "";
+			delete next[index].previousCommand;
+		} else {
+			if (mode === "monitor" && next[index].command && legacyBetterDisplayInput(next[index].command)) next[index].previousCommand = next[index].command;
+			delete next[index].command;
+			if (mode === "shortcut") delete next[index].previousCommand;
+		}
+		if (mode === "monitor") next[index].monitorInput ??= { displayId: "", mode: "standard", value: 0 };
+		else delete next[index].monitorInput;
 		update({ hotkeys: next });
 	}
 
 	function entryLabel(entry: SwitchEntry): string {
+		if (entry.monitorInput) {
+			const source = inputOptions(entry.monitorInput.mode).find((option) => option.value === entry.monitorInput?.value)?.label ?? `code ${entry.monitorInput.value}`;
+			return ` · Monitor: ${source}`;
+		}
 		if (entry.command !== undefined) return entry.command.trim() ? ` · ${presetLabel(entry.command) ?? entry.command.trim()}` : "";
 		return entry.down ? ` · ${describeSequenceText(entry.down) || "custom"}` : "";
+	}
+
+	function convertLegacyMonitorCommands() {
+		update({ hotkeys: convertLegacyMonitorEntries(hotkeys(), "") });
+	}
+
+	function restoreLegacyMonitorCommands() {
+		update({ hotkeys: restoreLegacyMonitorEntries(hotkeys()) });
+	}
+
+	function monitorInput(value: unknown): MonitorInputTarget {
+		if (value && typeof value === "object") {
+			const target = value as Partial<MonitorInputTarget>;
+			if ((target.mode === "standard" || target.mode === "lgAlt") && typeof target.value === "number") {
+				return { displayId: target.displayId ?? "", mode: target.mode, value: target.value };
+			}
+		}
+		return { displayId: "", mode: "standard", value: 0 };
+	}
+
+	async function readMonitorBrightness() {
+		monitorError = "";
+		try {
+			currentMonitorBrightness = await invoke<MonitorBrightness>("get_monitor_brightness", { displayId: settings.displayId ?? "" });
+		} catch (error) {
+			monitorError = String(error);
+		}
 	}
 
 	function addHotkey() {
@@ -374,10 +430,41 @@
 				Runs in the background with /bin/sh when the key is pressed, so it also works while the Mac is locked. Tools installed with Homebrew, such as m1ddc, are found automatically. Use Test above to try it.
 			</p>
 		</div>
+	{:else if isMonitorInput}
+		<MonitorInputFields value={monitorInput(settings.monitorInput)} {monitors} error={monitorError} on:change={({ detail }) => update({ monitorInput: detail })} />
+	{:else if isMonitorBrightness}
+		<label class="field">
+			<span class="label">Monitor</span>
+			<select class="select" value={settings.displayId ?? ""} on:change={(event) => update({ displayId: event.currentTarget.value })}>
+				<option value="">Only connected external monitor (automatic)</option>
+				{#each monitors as monitor}<option value={monitor.id}>{monitor.name} · {monitor.serial}</option>{/each}
+			</select>
+		</label>
+		<label class="field">
+			<span class="label">Adjustment</span>
+			<select class="select" value={settings.operation ?? "increase"} on:change={(event) => update({ operation: event.currentTarget.value })}>
+				<option value="increase">Increase</option>
+				<option value="decrease">Decrease</option>
+				<option value="set">Set to</option>
+			</select>
+		</label>
+		<label class="field max-w-48">
+			<span class="label">{settings.operation === "set" ? "Brightness" : "Step"}</span>
+			<div class="flex items-center gap-2"><input class="input" type="number" min="0" max="100" step="1" value={settings.amount ?? 10} on:input={(event) => update({ amount: Number(event.currentTarget.value) }, false)} /><span>%</span></div>
+		</label>
+		<button class="btn self-start" on:click={readMonitorBrightness}>Read current brightness</button>
+		{#if currentMonitorBrightness}<p class="hint">Current hardware brightness: {currentMonitorBrightness.percent}%</p>{/if}
+		{#if monitorError}<p class="hint text-red-400">{monitorError}</p>{/if}
+		<p class="hint">Controls the external monitor's hardware backlight over DDC/CI. This is separate from the M18 screen brightness and requires no monitor helper app.</p>
 	{:else if isHotkeySwitch || isSuperHotkeySwitch}
 		<p class="hint">
-			Each press sends one shortcut, or runs one command, and moves on to the next. The key shows the image and title of the one the next press uses. Commands run in the background, so they also work while the Mac is locked.
+			Each press sends one shortcut, runs a command, or sends a native monitor input command. The key shows the image and title of the next press. Monitor commands pass the macOS lock-screen gate; verify them on the physical display before removing BetterDisplay.
 		</p>
+		{#if legacyMonitorCommands > 0}
+			<div class="notice notice-info flex items-center gap-2"><Info size="16" class="shrink-0" /><span>{legacyMonitorCommands} BetterDisplay command{legacyMonitorCommands === 1 ? "" : "s"} found. Test both native inputs in Settings before converting.</span><button class="btn btn-sm ml-auto" on:click={convertLegacyMonitorCommands}>Convert to native monitor control</button></div>
+		{:else if restorableMonitorCommands > 0}
+			<div class="notice notice-info flex items-center gap-2"><Info size="16" class="shrink-0" /><span>Previous BetterDisplay commands are saved on this key for recovery.</span><button class="btn btn-sm ml-auto" on:click={restoreLegacyMonitorCommands}>Restore previous commands</button></div>
+		{/if}
 		<div class="flex flex-col gap-2">
 			{#each hotkeyList as hotkey, index}
 				{@const state = instance.states[index]}
@@ -403,10 +490,13 @@
 					</div>
 					<div class="flex min-w-0 flex-1 flex-col gap-2">
 						<div class="segmented self-start" role="group" aria-label={`What shortcut ${index + 1} does`}>
-							<button aria-pressed={hotkey.command === undefined} on:click={() => setEntryRunsCommand(index, false)}>Shortcut</button>
-							<button aria-pressed={hotkey.command !== undefined} on:click={() => setEntryRunsCommand(index, true)}>Command</button>
+							<button aria-pressed={hotkey.command === undefined && !hotkey.monitorInput} on:click={() => setEntryMode(index, "shortcut")}>Shortcut</button>
+							<button aria-pressed={hotkey.command !== undefined && !hotkey.monitorInput} on:click={() => setEntryMode(index, "command")}>Command</button>
+							<button aria-pressed={!!hotkey.monitorInput} on:click={() => setEntryMode(index, "monitor")}>Monitor</button>
 						</div>
-						{#if hotkey.command !== undefined}
+						{#if hotkey.monitorInput}
+							<MonitorInputFields value={hotkey.monitorInput} {monitors} error={monitorError} label={`Monitor input ${index + 1}`} on:change={({ detail }) => setHotkey(index, { monitorInput: detail })} />
+						{:else if hotkey.command !== undefined}
 							<CommandField value={hotkey.command} label={`Command ${index + 1}`} on:change={({ detail }) => setHotkey(index, { command: detail })} />
 						{:else}
 							<ShortcutRecorder value={hotkey.down ?? ""} display={hotkey.display ?? ""} label={`Shortcut ${index + 1}`} on:change={({ detail }) => setHotkey(index, { down: detail.down, display: detail.display })} />

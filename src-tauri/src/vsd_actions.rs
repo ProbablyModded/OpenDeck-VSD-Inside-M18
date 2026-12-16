@@ -466,6 +466,9 @@ pub async fn key_down_at(instance: &crate::shared::ActionInstance, requested_at:
 		return turn_page(instance, requested_at).await;
 	}
 	if is_hotkey_switch(uuid) {
+		if let Some(target) = crate::m18_actions::switch_monitor_target(instance) {
+			return crate::monitor_control::set_input(target?).await;
+		}
 		if let Some(command) = crate::m18_actions::switch_command(instance) {
 			return crate::m18_actions::run_command(Some(command)).await;
 		}
@@ -486,8 +489,9 @@ pub async fn key_up(instance: &crate::shared::ActionInstance) -> Result<bool, an
 		return Err(anyhow::anyhow!("{} is not available yet", instance.action.name));
 	}
 	if is_hotkey_switch(&uuid) {
-		// A command ran on the press; a shortcut may release keys now.
+		// A command or direct DDC write ran on the press; only a shortcut may release keys now.
 		if crate::m18_actions::switch_command(instance).is_none()
+			&& crate::m18_actions::switch_monitor_target(instance).is_none()
 			&& let Some(input) = instance
 				.settings
 				.get("hotkeys")

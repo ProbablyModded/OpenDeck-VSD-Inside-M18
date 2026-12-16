@@ -13,6 +13,7 @@ use serde::Serialize;
 use tokio::time::Instant;
 
 static KEY_DOWN_TARGETS: LazyLock<DashMap<(String, u8), Context>> = LazyLock::new(DashMap::new);
+static KEY_DOWN_FAILED: LazyLock<DashMap<(String, u8), ()>> = LazyLock::new(DashMap::new);
 
 #[derive(Serialize)]
 struct KeyEvent {
@@ -198,6 +199,7 @@ pub async fn action_can_run_while_display_sleeping(device: &str, key: u8) -> boo
 }
 
 pub async fn key_down_at(device: &str, key: u8, requested_at: Instant) -> Result<(), anyhow::Error> {
+	KEY_DOWN_FAILED.remove(&(device.to_owned(), key));
 	let mut locks = acquire_locks_mut().await;
 	let selected_profile = locks.device_stores.get_selected_profile(device)?;
 	let context = Context {
@@ -223,6 +225,7 @@ pub async fn key_down_at(device: &str, key: u8, requested_at: Instant) -> Result
 		let native_instance = instance.clone();
 		drop(locks);
 		if let Err(error) = crate::m18_actions::key_down_at(&native_instance, requested_at).await {
+			KEY_DOWN_FAILED.insert((device.to_owned(), key), ());
 			report_action_failure(&native_instance, "press", &error);
 		}
 		return Ok(());
@@ -300,6 +303,7 @@ pub async fn key_up(device: &str, key: u8) -> Result<(), anyhow::Error> {
 	};
 
 	let _ = key_moved(crate::APP_HANDLE.get().unwrap(), context.clone(), false).await;
+	let press_failed = KEY_DOWN_FAILED.remove(&(device.to_owned(), key)).is_some();
 	let Some((_, expected_context)) = KEY_DOWN_TARGETS.remove(&(device.to_owned(), key)) else {
 		return Ok(());
 	};
@@ -326,7 +330,7 @@ pub async fn key_up(device: &str, key: u8) -> Result<(), anyhow::Error> {
 				false
 			}
 		};
-		if advances_state {
+		if advances_state && !press_failed {
 			let mut locks = acquire_locks_mut().await;
 			let updated_instance = if let Some(instance) = get_slot_mut(&native_context, &mut locks).await? {
 				if instance.states.len() > 1 && !instance.action.disable_automatic_states {

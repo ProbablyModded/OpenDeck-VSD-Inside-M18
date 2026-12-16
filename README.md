@@ -21,7 +21,9 @@ The M18 screen follows the computer's state: it stays on while the computer is i
 
 **Settings › M18 Display** sets the color and brightness of the M18's 24 RGB LEDs, which go dark while the M18 sleeps. The built-in **M18 LED Colors** action sets individual LED colors for the page it is on; it does not depend on a hardware plugin process.
 
-A **Run Command** key, and any Hotkey Switch entry set to **Command**, runs a shell command in the background. Unlike keystrokes, which macOS sends to the lock screen, commands also work while the Mac is locked; for example, `m1ddc set input 17` switches a monitor to HDMI 1. Homebrew's folders are on the command's `PATH`.
+OpenDeck now has native **Monitor Input** and **Monitor Brightness** actions for external DDC/CI monitors on Apple Silicon macOS. A Hotkey Switch entry can use **Monitor** mode, preserving its existing image and title; a switch with the older BetterDisplay CLI commands offers a one-click conversion. **Settings › External Monitor** also has direct input and hardware-brightness controls. Standard DDC input codes and LG's alternate input codes are supported. These actions do not launch BetterDisplay, `m1ddc`, or another helper, and monitor-input actions remain executable while the Mac is locked. The monitor and its connection must still support DDC/CI; test both input directions on the physical display before removing a working fallback. On Apple Silicon, macOS exposes the required bus through [IOAVService](https://github.com/waydabber/m1ddc), a private CoreDisplay interface that may change in a future macOS release.
+
+A **Run Command** key, and any Hotkey Switch entry set to **Command**, remains available for other workflows. macOS routes simulated keystrokes to the password screen, so F-key shortcuts handled by a monitor utility may stop working there. Homebrew's folders are on the command's `PATH`.
 
 Native M18 actions are grouped into Apps & Hotkeys, Device Controls, Page Navigation, and System Controls. Search covers action names, localized labels, tooltips, identifiers, plugin IDs, and category names.
 

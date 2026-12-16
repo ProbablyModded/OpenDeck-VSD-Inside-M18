@@ -46,6 +46,8 @@ pub const PAGE_INDICATOR_UUID: &str = "opendeck.m18.page-indicator";
 /// It is deliberately excluded from the selectable action catalog.
 pub const UNSUPPORTED_VSD_UUID: &str = "opendeck.m18.unsupported-vsd-action";
 pub const RUN_COMMAND_UUID: &str = "opendeck.m18.run-command";
+pub const MONITOR_INPUT_UUID: &str = "opendeck.m18.monitor-input";
+pub const MONITOR_BRIGHTNESS_UUID: &str = "opendeck.m18.monitor-brightness";
 const STARTER_RUN_COMMAND_UUID: &str = "com.amansprojects.starterpack.runcommand";
 
 static ENIGO: OnceLock<Mutex<Option<Enigo>>> = OnceLock::new();
@@ -85,6 +87,8 @@ pub fn is_native_action(uuid: &str) -> bool {
 			| PAGE_INDICATOR_UUID
 			| UNSUPPORTED_VSD_UUID
 			| RUN_COMMAND_UUID
+			| MONITOR_INPUT_UUID
+			| MONITOR_BRIGHTNESS_UUID
 	) || (crate::vsd_actions::is_vsd_action(uuid) && !crate::vsd_actions::is_composite_action(uuid))
 }
 
@@ -99,6 +103,8 @@ pub fn default_settings(uuid: &str) -> Value {
 		HOTKEY_SWITCH_UUID | SUPER_HOTKEY_SWITCH_UUID => serde_json::json!({ "hotkeys": [{ "down": "", "up": "" }, { "down": "", "up": "" }], "index": 0 }),
 		PAGE_GOTO_UUID => serde_json::json!({ "page": "", "pageIndex": 0, "showPageNumber": true }),
 		RUN_COMMAND_UUID => serde_json::json!({ "command": "" }),
+		MONITOR_INPUT_UUID => serde_json::json!({ "monitorInput": { "displayId": "", "mode": "standard", "value": 0 } }),
+		MONITOR_BRIGHTNESS_UUID => serde_json::json!({ "displayId": "", "operation": "increase", "amount": 10 }),
 		_ => crate::vsd_actions::default_settings(uuid),
 	}
 }
@@ -504,16 +510,23 @@ mod tests {
 			},
 			states: Vec::new(),
 			current_state: 0,
-			settings: serde_json::json!({ "hotkeys": [{ "down": "[r(79)]", "up": "" }, { "command": "m1ddc set input 17" }], "index": 0 }),
+			settings: serde_json::json!({ "hotkeys": [{ "down": "[r(79)]", "up": "" }, { "command": "m1ddc set input 17" }, { "monitorInput": { "displayId": "", "mode": "lgAlt", "value": 145 }, "down": "[r(80)]" }], "index": 0 }),
 			children: None,
 		};
 		assert_eq!(switch_command(&instance), None, "the first entry is a shortcut");
 		instance.current_state = 1;
 		assert_eq!(switch_command(&instance).as_deref(), Some("m1ddc set input 17"));
+		instance.current_state = 2;
+		let target = switch_monitor_target(&instance).unwrap().unwrap();
+		assert_eq!(target.mode, crate::monitor_control::InputMode::LgAlt);
+		assert_eq!(target.value, 145);
+		assert!(can_run_while_display_sleeping(&instance), "native DDC works through the lock-screen sleep gate");
+		instance.settings["hotkeys"][2]["monitorInput"]["value"] = serde_json::json!("invalid");
+		assert!(switch_monitor_target(&instance).unwrap().is_err(), "malformed DDC entry must not fall back to a shortcut");
 	}
 
 	#[test]
-	fn only_command_actions_can_run_during_display_sleep() {
+	fn background_commands_and_native_ddc_can_run_during_display_sleep() {
 		fn instance(uuid: &str, settings: serde_json::Value) -> ActionInstance {
 			ActionInstance {
 				action: serde_json::from_value(serde_json::json!({ "name": uuid, "uuid": uuid, "states": [{}] })).unwrap(),
@@ -534,6 +547,8 @@ mod tests {
 
 		assert!(can_run_while_display_sleeping(&instance(RUN_COMMAND_UUID, serde_json::json!({ "command": "m1ddc set input 17" }))));
 		assert!(can_run_while_display_sleeping(&instance(STARTER_RUN_COMMAND_UUID, serde_json::json!({ "down": "m1ddc set input 17" }))));
+		assert!(can_run_while_display_sleeping(&instance(MONITOR_INPUT_UUID, default_settings(MONITOR_INPUT_UUID))));
+		assert!(can_run_while_display_sleeping(&instance(MONITOR_BRIGHTNESS_UUID, default_settings(MONITOR_BRIGHTNESS_UUID))));
 		assert!(!can_run_while_display_sleeping(&instance(SUPER_HOTKEYS_UUID, serde_json::json!({ "down": "[k(Meta,Press)]" }))));
 		assert!(!can_run_while_display_sleeping(&instance(RUN_COMMAND_UUID, serde_json::json!({ "command": "" }))));
 	}
@@ -858,15 +873,29 @@ pub(crate) fn switch_command(instance: &ActionInstance) -> Option<String> {
 		.map(str::to_owned)
 }
 
+/// A switch entry can send DDC directly instead of spawning a monitor helper.
+/// Presence is separate from validity so a malformed native entry fails
+/// visibly instead of falling back to its previous shortcut or command.
+pub(crate) fn switch_monitor_target(instance: &ActionInstance) -> Option<anyhow::Result<crate::monitor_control::InputTarget>> {
+	instance
+		.settings
+		.get("hotkeys")
+		.and_then(Value::as_array)
+		.and_then(|hotkeys| hotkeys.get(instance.current_state as usize))
+		.and_then(|hotkey| hotkey.get("monitorInput"))
+		.map(|target| serde_json::from_value(target.clone()).map_err(anyhow::Error::from))
+}
+
 /// Command actions can still execute while the computer-state sleep gate is
 /// active. Unlike simulated keystrokes, a shell command is not delivered to
 /// macOS's lock screen; this is what lets an M18 key switch a monitor input
 /// through a DDC helper while the Mac is locked or showing its screensaver.
 pub(crate) fn can_run_while_display_sleeping(instance: &ActionInstance) -> bool {
 	match instance.action.uuid.as_str() {
+		MONITOR_INPUT_UUID | MONITOR_BRIGHTNESS_UUID => true,
 		RUN_COMMAND_UUID => string_setting(&instance.settings, "command").is_some(),
 		STARTER_RUN_COMMAND_UUID => ["down", "up", "rotate"].iter().any(|key| string_setting(&instance.settings, key).is_some()),
-		_ if is_switch_action(&instance.action.uuid) => switch_command(instance).is_some(),
+		_ if is_switch_action(&instance.action.uuid) => switch_monitor_target(instance).is_some() || switch_command(instance).is_some(),
 		_ => false,
 	}
 }
@@ -879,8 +908,16 @@ pub async fn key_down_at(instance: &ActionInstance, requested_at: Instant) -> Re
 	match instance.action.uuid.as_str() {
 		PAGE_PREVIOUS_UUID | PAGE_NEXT_UUID | PAGE_GOTO_UUID => turn_page(instance, requested_at).await,
 		RUN_COMMAND_UUID => run_command(string_setting(&instance.settings, "command")).await,
+		MONITOR_INPUT_UUID => {
+			let target = instance.settings.get("monitorInput").ok_or_else(|| anyhow::anyhow!("choose a monitor input"))?;
+			crate::monitor_control::set_input(serde_json::from_value(target.clone())?).await
+		}
+		MONITOR_BRIGHTNESS_UUID => crate::monitor_control::change_brightness(serde_json::from_value(instance.settings.clone())?).await.map(|_| ()),
 		SUPER_HOTKEYS_UUID => execute_input(string_setting(&instance.settings, "down")).await,
 		HOTKEY_SWITCH_UUID | SUPER_HOTKEY_SWITCH_UUID => {
+			if let Some(target) = switch_monitor_target(instance) {
+				return crate::monitor_control::set_input(target?).await;
+			}
 			if let Some(command) = switch_command(instance) {
 				return run_command(Some(command)).await;
 			}
@@ -907,10 +944,11 @@ pub async fn key_up(instance: &ActionInstance) -> Result<bool, anyhow::Error> {
 			execute_input(string_setting(&instance.settings, "up")).await?;
 			Ok(false)
 		}
-		RUN_COMMAND_UUID => Ok(false),
+		RUN_COMMAND_UUID | MONITOR_INPUT_UUID | MONITOR_BRIGHTNESS_UUID => Ok(false),
 		HOTKEY_SWITCH_UUID | SUPER_HOTKEY_SWITCH_UUID => {
-			// A command ran on the press; a shortcut may release keys now.
-			if switch_command(instance).is_none() {
+			// A command or direct DDC write ran on the press; only a
+			// shortcut may release keys now.
+			if switch_command(instance).is_none() && switch_monitor_target(instance).is_none() {
 				let input = instance
 					.settings
 					.get("hotkeys")

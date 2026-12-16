@@ -12,6 +12,7 @@ mod m18_actions;
 mod m18_pages;
 #[cfg(target_os = "macos")]
 mod macos_audio;
+mod monitor_control;
 mod plugins;
 mod power_events;
 mod shared;
@@ -118,6 +119,10 @@ async fn main() {
 			m18_actions::get_mouse_position,
 			m18_actions::get_action_icon,
 			m18_actions::get_input_permission,
+			monitor_control::list_monitors,
+			monitor_control::get_monitor_brightness,
+			monitor_control::set_monitor_input,
+			monitor_control::set_monitor_brightness,
 			updates::check_for_updates,
 			soundboard::get_audio_output_devices,
 			frontend::property_inspector::make_info,

@@ -348,6 +348,20 @@ pub const LIBRARY: &[Entry] = &[
 		"emoji-viewer",
 	),
 	// Display & power
+	listed(
+		native::MONITOR_INPUT_UUID,
+		DisplayPower,
+		"Monitor Input",
+		"Send an external monitor input command directly over DDC/CI, including from the lock screen",
+		"monitor-input",
+	),
+	listed(
+		native::MONITOR_BRIGHTNESS_UUID,
+		DisplayPower,
+		"Monitor Brightness",
+		"Adjust an external monitor's hardware brightness directly over DDC/CI",
+		"brightness-up",
+	),
 	listed(native::SCREEN_BRIGHTNESS_UP_UUID, DisplayPower, "Brightness Up", "Brighten the Mac display", "brightness-up"),
 	listed(native::SCREEN_BRIGHTNESS_DOWN_UUID, DisplayPower, "Brightness Down", "Dim the Mac display", "brightness-down"),
 	listed(native::SLEEP_UUID, DisplayPower, "Sleep Displays", "Turn off the Mac's displays", "display-sleep"),
@@ -738,6 +752,8 @@ mod tests {
 			native::PAGE_NEXT_UUID,
 			native::PAGE_GOTO_UUID,
 			native::PAGE_INDICATOR_UUID,
+			native::MONITOR_INPUT_UUID,
+			native::MONITOR_BRIGHTNESS_UUID,
 		] {
 			assert!(entry(uuid).is_some_and(|entry| entry.listed), "{uuid} should be listed");
 		}
@@ -758,7 +774,7 @@ mod tests {
 			.flat_map(|(_, category)| &category.actions)
 			.filter(|action| action.visible_in_action_list)
 			.count();
-		assert_eq!(listed, 80, "the curated library lists every working action once");
+		assert_eq!(listed, 82, "the curated library lists every working action once");
 	}
 
 	#[test]
